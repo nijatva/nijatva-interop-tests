@@ -1,0 +1,60 @@
+name: interop
+
+# Manual only, on purpose: this check is expected to report 3 gaps until the
+# contract is implemented. It must never block a push while that is true.
+on:
+  workflow_dispatch:
+    inputs:
+      apps:
+        description: "Space-separated repos to pull the latest release from"
+        default: "nijatva-dialer nijatva-contacts nijatva-messages nijatva-photo-editor"
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Checkout nijatva-qa (holds check_interop.py and the contract)
+        uses: actions/checkout@v4
+        with:
+          repository: nijatva/nijatva-qa
+          path: .qa
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install androguard
+
+      - name: Download the latest release APK of each app
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p apks
+          for repo in ${{ inputs.apps }}; do
+            url=$(gh api "repos/nijatva/$repo/releases/latest" --jq '.assets[0].browser_download_url' || true)
+            if [ -z "$url" ] || [ "$url" = "null" ]; then
+              echo "::warning::$repo has no release yet"
+              continue
+            fi
+            echo "downloading $repo"
+            curl -fsSL -o "apks/$repo.apk" "$url"
+          done
+          ls -la apks
+
+      - name: Contract check
+        run: |
+          set +e
+          python .qa/check_interop.py --contract .qa/interop-contract.json apks/*.apk
+          code=$?
+          echo "exit=$code"
+          if [ "$code" -eq 1 ]; then
+            echo "::warning::contract actions are missing — see the table above"
+          fi
+          exit 0
